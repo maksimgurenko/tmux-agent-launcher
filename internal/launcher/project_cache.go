@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-const projectCacheVersion = 2
+const projectCacheVersion = 3
 const projectRefreshInterval = 5 * time.Minute
 
 type projectIndex struct {

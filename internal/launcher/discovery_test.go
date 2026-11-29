@@ -19,7 +19,7 @@ func gitForTest(t *testing.T, args ...string) {
 	}
 }
 
-func TestDiscoverySelectsRootsAndFullyEmptyDirectories(t *testing.T) {
+func TestNonGitRootsAndEmptyDirectoriesRequireAllMode(t *testing.T) {
 	root := t.TempDir()
 	emptyRoot := t.TempDir()
 	for _, name := range []string{"empty", "collection/empty", "hidden-file", "symlink-only", ".hidden", "node_modules/empty", "beyond/depth/empty"} {
@@ -45,9 +45,10 @@ func TestDiscoverySelectsRootsAndFullyEmptyDirectories(t *testing.T) {
 			cfg.ExcludeHidden = true
 			cfg.MaxDepth = 2
 			got, err := discover(context.Background(), cfg, func(s string) { t.Error(s) })
-			want := []string{root, emptyRoot, filepath.Join(root, "empty"), filepath.Join(root, "collection", "empty")}
+			want := []string{}
 			if mode == "all" {
-				for _, name := range []string{"collection", "hidden-file", "symlink-only", "beyond", "beyond/depth"} {
+				want = append(want, root, emptyRoot)
+				for _, name := range []string{"empty", "collection/empty", "collection", "hidden-file", "symlink-only", "beyond", "beyond/depth"} {
 					want = append(want, filepath.Join(root, name))
 				}
 			}
@@ -96,7 +97,7 @@ func TestDiscoveryGitRootsAndAllDirectories(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{root, repo, nested, work, sub, ignored}
+	want := []string{repo, nested, work, sub, ignored}
 	sort.Strings(want)
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %q want %q", got, want)
@@ -138,7 +139,10 @@ func TestDiscoveryExcludeHidden(t *testing.T) {
 			for _, excludeHidden := range []bool{false, true} {
 				cfg.ExcludeHidden = excludeHidden
 				got, err := discover(context.Background(), cfg, func(string) {})
-				want := append([]string{root}, visible...)
+				want := append([]string(nil), visible...)
+				if mode == "all" {
+					want = append(want, root)
+				}
 				if !excludeHidden {
 					want = append(want, hidden...)
 					if mode == "all" {

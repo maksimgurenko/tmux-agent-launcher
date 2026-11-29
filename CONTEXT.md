@@ -21,11 +21,11 @@ The directory selected as the starting location for a coding agent's work.
 _Avoid_: Session
 
 **Search root**:
-A configured directory from which the launcher discovers eligible project directories, including the root itself.
+A configured directory from which the launcher discovers eligible project directories, including the root when eligible.
 _Avoid_: Project directory
 
 **Discovery mode**:
-The rule determining which directories can be selected as projects: Git repositories plus search roots and empty directories, or all directories.
+The rule determining which directories appear in project search results: Git working trees or all ordinary directories.
 _Avoid_: Agent profile
 
 **Live session**:

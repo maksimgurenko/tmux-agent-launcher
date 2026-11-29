@@ -3,7 +3,6 @@ package launcher
 import (
 	"context"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -63,15 +62,11 @@ func discover(ctx context.Context, cfg Search, warn func(string)) ([]string, err
 					}
 				}
 			}
-			// Empty directories inside bare repository storage are Git metadata.
+			// Do not descend into bare repository storage.
 			if cfg.Mode == "git" && isBareGitRepository(ctx, path) {
 				return filepath.SkipDir
 			}
-			eligible := cfg.Mode == "all" || path == root || isEmptyDir(path)
-			if !eligible {
-				eligible = isGitProject(ctx, path)
-			}
-			if eligible {
+			if cfg.Mode == "all" || isGitProject(ctx, path) {
 				seen[path] = true
 			}
 			if cfg.MaxDepth > 0 && depth >= cfg.MaxDepth {
@@ -126,16 +121,6 @@ func gitRevParse(ctx context.Context, path, flag string) (string, error) {
 	return strings.TrimSuffix(string(out), "\n"), err
 }
 
-func isEmptyDir(path string) bool {
-	f, err := os.Open(path)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	_, err = f.Readdirnames(1)
-	return err == io.EOF
-}
-
 func validateProject(ctx context.Context, cfg Search, path string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -147,16 +132,11 @@ func validateProject(ctx context.Context, cfg Search, path string) error {
 	if canonical != path {
 		return fmt.Errorf("project directory changed since discovery; run refresh")
 	}
-	if cfg.Mode == "git" && !isEmptyDir(path) && !isGitProject(ctx, path) {
+	if cfg.Mode == "git" && !isGitProject(ctx, path) {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		for _, root := range cfg.Roots {
-			if canonical, err := canonicalDir(root); err == nil && canonical == path {
-				return ctx.Err()
-			}
-		}
-		return fmt.Errorf("project is no longer a Git working tree, search root or empty directory; run refresh")
+		return fmt.Errorf("project is no longer a Git working tree; run refresh")
 	}
 	return ctx.Err()
 }

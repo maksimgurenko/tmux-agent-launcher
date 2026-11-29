@@ -12,25 +12,31 @@ import (
 	"time"
 )
 
-func TestProjectPickerLaunchesRootsAndEmptyDirectories(t *testing.T) {
-	for _, target := range []string{"root", "empty"} {
+func TestProjectPickerLaunchesGitAndManualDirectories(t *testing.T) {
+	for _, target := range []string{"repository", "manual"} {
 		t.Run(target, func(t *testing.T) {
 			tm := disposableTmux(t)
 			root := t.TempDir()
-			empty := filepath.Join(root, "empty")
-			if err := os.Mkdir(empty, 0700); err != nil {
-				t.Fatal(err)
-			}
 			project := root
-			if target == "empty" {
-				project = empty
+			row := root
+			selection := root
+			if target == "manual" {
+				project = t.TempDir()
+				selection = filepath.Join(t.TempDir(), "alias with spaces")
+				if err := os.Symlink(project, selection); err != nil {
+					t.Fatal(err)
+				}
+				row = "Enter path…"
+			} else {
+				gitForTest(t, "init", "-q", root)
 			}
 			bin := t.TempDir()
 			proof := filepath.Join(bin, "proof")
-			t.Setenv("PICKER_TEST_PROJECT", project)
+			t.Setenv("PICKER_TEST_PROJECT", row)
+			t.Setenv("PICKER_TEST_DIRECTORY", selection)
 			t.Setenv("PICKER_TEST_PROOF", proof)
 			t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
-			picker := "#!/bin/sh\ncase \"$*\" in *'Agent session'*) cat >/dev/null; echo 0;; *) i=0; while IFS= read -r row; do if [ \"$row\" = \"$PICKER_TEST_PROJECT\" ]; then echo \"$i\"; fi; i=$((i + 1)); done;; esac\n"
+			picker := "#!/bin/sh\ncase \"$*\" in *'__rofi-path'*) ROFI_RETV=1 ./launcher __rofi-path \"$PICKER_TEST_DIRECTORY\";; *'Agent session'*) cat >/dev/null; echo 0;; *) i=0; while IFS= read -r row; do if [ \"$row\" = \"$PICKER_TEST_PROJECT\" ]; then echo \"$i\"; fi; i=$((i + 1)); done;; esac\n"
 			if err := os.WriteFile(filepath.Join(bin, "rofi"), []byte(picker), 0700); err != nil {
 				t.Fatal(err)
 			}

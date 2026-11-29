@@ -80,7 +80,9 @@ exclude_hidden = false
 exclude = [".git", ".cache", "node_modules", ".venv", "target"]
 ```
 
-`mode = "git"` discovers Git working trees, the search roots themselves and fully empty directories beneath them. A directory is empty only when it contains no entries, including hidden files or symlinks. `mode = "all"` makes every ordinary directory eligible. Roots default to `["~"]`, so the home directory itself is selectable without being a Git repository. `~` and `~/...` expand; other relative paths use the invocation's working directory. Arrays replace their defaults rather than concatenate.
+`mode = "git"` discovers only Git working trees. `mode = "all"` makes every ordinary directory eligible. Roots default to `["~"]`. `~` and `~/...` expand; other relative paths use the invocation's working directory. Arrays replace their defaults rather than concatenate.
+
+In Rofi, **Enter path…** shows directory suggestions as you type. Start with `~/`, an absolute path, or a name relative to your home directory. Use the arrow keys to highlight a folder. Tab fills its name, typing `/` lists its children, and Enter opens the highlighted directory. Escape cancels. Type a leading dot to include hidden folders. Manual selection works outside the search roots.
 
 `max_depth` limits traversal below each search root. The root is depth 0; `max_depth = 7` includes eligible directories at depth 7 and does not traverse their children. The default, `0`, preserves unlimited depth. Add a deeper collection as another search root to search it independently. `--max-depth N` overrides the configured value; negative values are rejected.
 
@@ -99,7 +101,7 @@ tmux-agent-launcher refresh --max-depth 7
 
 Refresh uses the same configuration and search overrides as a normal launch, without requiring tmux, a picker or a terminal. Changing roots, discovery mode, exclusions (including `exclude_hidden`) or depth selects a separate cache; relative roots are resolved using the invocation's directory. Use identical overrides for refresh and launch. A missing or corrupt cache is rebuilt; unavailable cache storage falls back to an uncached scan. The first scan after a settings change can still take time.
 
-Cached paths are rechecked after selection. Deleted paths and paths redirected to another canonical directory are rejected with a refresh hint. In Git mode, a selected directory must still be a Git working tree, a search root or fully empty. An empty directory that gains contents remains eligible if it becomes a Git working tree or is a search root. Existing live-session selection continues to skip discovery. Cancellation starts no agent; an already started background refresh can finish independently.
+Cached paths are rechecked after selection. Deleted paths and paths redirected to another canonical directory are rejected with a refresh hint. In Git mode, a selected directory must still be a Git working tree. Existing live-session selection continues to skip discovery. Cancellation starts no agent; an already started background refresh can finish independently.
 
 Private JSON lists and refresh locks live under `$XDG_CACHE_HOME/tmux-agent-launcher/projects` (default `~/.cache/tmux-agent-launcher/projects`). Refreshes serialize per search configuration and replace lists atomically, so readers can use the previous complete list during a refresh. These regenerable files can be removed when the launcher is not in use.
 
