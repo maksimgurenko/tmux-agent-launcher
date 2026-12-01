@@ -12,7 +12,15 @@ Each machine that accepts folder searches configures its own listen address, por
 
 Provide a systemd user service that can start the folder-search listener at boot. Authenticate requests before returning directory information.
 
-For each edit, send the current input to the host and display the results for the latest input. The service must call the same Go directory-suggestion code as the local picker. Preserve case-insensitive prefix matching, result order, dot-directory handling, Tab completion and `/` to list children. Resolve `~` against the remote user’s home. On Enter, validate the selection on the host and return its canonical absolute path. If the host is unavailable, show which host failed and let the user retry or cancel.
+For asynchronous typeahead, build the native Rofi mode against the installed Rofi ABI (`cc`, `pkg-config`, Rofi and GLib development files):
+
+```sh
+./scripts/build-rofi-mode.sh "$HOME/.local/lib/tmux-agent-launcher/remote-path.so"
+```
+
+For a custom install prefix, place the module under `lib/tmux-agent-launcher/` alongside the prefix’s `bin/` directory. Rebuild the module after a Rofi ABI change.
+
+With this mode installed, the local picker accepts edits immediately, coalesces rapid edits, and fetches suggestions for the latest input in the background. Enter can submit a typed path while suggestions are loading. The service must call the same Go directory-suggestion code as the local picker. Preserve case-insensitive prefix matching, result order, dot-directory handling, Tab completion and `/` to list children. Resolve `~` against the remote user’s home. Standalone installations without the native mode use the script picker. On Enter, validate the selection on the host and return its canonical absolute path. If the host is unavailable, show which host failed and let the user retry or cancel.
 
 ## Launch and reattach
 

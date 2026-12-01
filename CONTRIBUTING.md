@@ -12,6 +12,8 @@ REQUIRE_TMUX=1 REQUIRE_ZSH=1 go test -race ./...
 ./scripts/release.sh v0.1.1
 ```
 
+With a C compiler, `pkg-config`, Rofi headers and GLib development files, the Go suite also tests the asynchronous remote picker against a delayed HTTP service.
+
 Tests never start actual coding agents. Exercise real picker/terminal/compositor behavior with a synthetic `sleep` profile in a disposable session, including cancellation, fresh attachments and fzf without an initial TTY. Adapter argv tests cannot establish behavior of an unavailable host application. Native ARM64 checks are separate from cross-compilation.
 
 Before publication, review the full allowed tree and licenses, then scan exact outgoing history/metadata and both archives/binaries for secrets/private identifiers. Generated paths/VCS metadata must stay disabled. Run install/repeat/update/rollback/uninstall checks in disposable destinations. Review data preservation and any untested hosts explicitly.

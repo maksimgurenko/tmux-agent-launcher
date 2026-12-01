@@ -37,12 +37,25 @@ func chooseDirectory(ctx context.Context, self string, peer *Peer) (string, erro
 		}
 		callback = "__rofi-remote-path"
 	}
-	args := rofiCommand("-modes", "Path:./launcher "+callback, "-show", "Path",
+	mode, definition := "Path", "Path:./launcher "+callback
+	var extra []string
+	if peer != nil {
+		// Native modes use the host Rofi ABI. Keep the script adapter available
+		// for standalone binaries distributed without the optional mode.
+		module := filepath.Join(filepath.Dir(self), "..", "lib", "tmux-agent-launcher", "remote-path.so")
+		if st, err := os.Stat(module); err == nil && st.Mode().IsRegular() {
+			if err := os.Symlink(module, filepath.Join(dir, "remote-path.so")); err != nil {
+				return "", err
+			}
+			mode, definition = "TalPath", "TalPath"
+			extra = append(extra, "-plugin-path", ".")
+		}
+		extra = append(extra, "-display-"+mode, peer.Host)
+	}
+	args := rofiCommand("-modes", definition, "-show", mode,
 		"-theme-str", `configuration { inputchange { action: "kb-custom-1"; } }`,
 		"-kb-row-select", "Tab", "-kb-row-tab", "", "-kb-element-next", "", "-no-sort", "-i", "-no-case-smart")
-	if peer != nil {
-		args = append(args, "-display-Path", peer.Host)
-	}
+	args = append(args, extra...)
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 	cmd.Dir = dir
 	var stderr bytes.Buffer
@@ -70,6 +83,39 @@ func chooseDirectory(ctx context.Context, self string, peer *Peer) (string, erro
 	return canonicalDir(selected)
 }
 
+// Each asynchronous Rofi lookup has a separate process. Rofi can cancel a
+// superseded lookup without waiting for its HTTP round trip.
+func remoteFolderCallback(ctx context.Context, args []string) error {
+	if len(args) != 2 || (args[0] != "suggest" && args[0] != "resolve") {
+		return fmt.Errorf("invalid remote folder request")
+	}
+	peer, err := readPickerPeer()
+	if err != nil {
+		return err
+	}
+	result, err := peer.folders(ctx, args[0], args[1])
+	if err != nil {
+		return fmt.Errorf("%s: %w · Enter to retry · Esc to cancel", peer.Host, err)
+	}
+	if args[0] == "resolve" {
+		return os.Symlink(result.Path, "selection")
+	}
+	out := bufio.NewWriter(os.Stdout)
+	for _, row := range result.Rows {
+		fmt.Fprintln(out, row)
+	}
+	return out.Flush()
+}
+
+func readPickerPeer() (Peer, error) {
+	var peer Peer
+	b, err := os.ReadFile("peer.json")
+	if err == nil {
+		err = json.Unmarshal(b, &peer)
+	}
+	return peer, err
+}
+
 func homePath(home, input string) string {
 	if filepath.IsAbs(input) {
 		return input
@@ -86,12 +132,8 @@ func rofiPathCallback(ctx context.Context, args []string, remote bool) error {
 	var host string
 	var lookup func(string, string) (folderResult, error)
 	if remote {
-		b, err := os.ReadFile("peer.json")
+		peer, err := readPickerPeer()
 		if err != nil {
-			return err
-		}
-		var peer Peer
-		if err := json.Unmarshal(b, &peer); err != nil {
 			return err
 		}
 		host = peer.Host

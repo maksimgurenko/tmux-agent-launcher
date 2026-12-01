@@ -106,6 +106,8 @@ func run(ctx context.Context, args []string) error {
 	sub := ""
 	if len(args) > 0 {
 		switch args[0] {
+		case "__remote-folder":
+			return remoteFolderCallback(ctx, args[1:])
 		case "__rofi-path", "__rofi-remote-path":
 			return rofiPathCallback(ctx, args[1:], args[0] == "__rofi-remote-path")
 		case "__refresh-projects":
