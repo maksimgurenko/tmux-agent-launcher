@@ -18,7 +18,14 @@ import (
 const ownerKey = "@tmux_agent_launcher"
 const ownerValue = "v1"
 
-type Session struct{ ID, Name, Profile, Project, Host string }
+type Session struct {
+	ID, Name, Profile, Project, Host string
+	// Direct is set for SSH peers, which have no local tmux session. The
+	// terminal runs this argv, which attaches the peer's own tmux session.
+	Direct *directLaunch
+}
+
+type directLaunch struct{ Command, Env []string }
 type Tmux struct{ Prefix []string }
 
 func (t Tmux) command(ctx context.Context, args ...string) *exec.Cmd {
@@ -261,20 +268,11 @@ func (t Tmux) ensureProject(ctx context.Context, c Config, profile, project, sel
 	env := agentEnv(os.Environ(), p.Env)
 	dir := project
 	command := p.Command
-	executable := p.executable()
 	if peer != nil {
 		dir, err = os.UserHomeDir()
 		if err != nil {
 			return Session{}, err
 		}
-	}
-	if peer != nil && peer.ssh() {
-		// The profile command runs on the peer; only ssh must exist locally.
-		command = peer.sshCommand(sshSessionName(profile, project), project, command)
-		if p.Shell == "" {
-			executable = command[0]
-		}
-	} else if peer != nil {
 		token, err := peerToken(peer.CodexTokenFile, peer.CodexTokenEnv, envValue(env, peer.CodexTokenEnv))
 		if err != nil {
 			return Session{}, fmt.Errorf("%s: %w", host, err)
@@ -284,7 +282,7 @@ func (t Tmux) ensureProject(ctx context.Context, c Config, profile, project, sel
 		}
 		command = append(append([]string{}, command...), "--remote", peer.Endpoint, "--remote-auth-token-env", peer.CodexTokenEnv, "-C", project)
 	}
-	if _, err := resolveExecutable(executable, env, dir); err != nil {
+	if _, err := resolveExecutable(p.executable(), env, dir); err != nil {
 		return Session{}, fmt.Errorf("profile %s: %w", profile, err)
 	}
 	launch := launchPayload{Command: command, Env: env, Directory: dir, Shell: p.Shell}

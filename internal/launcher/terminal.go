@@ -45,12 +45,16 @@ func execArgv(a []string, env []string) error {
 	return syscall.Exec(p, a, env)
 }
 func openTerminal(c Config, child []string) error {
+	return openTerminalEnv(c, child, os.Environ())
+}
+
+func openTerminalEnv(c Config, child, env []string) error {
 	a, err := terminalCommand(c, child)
 	if err != nil {
 		return err
 	}
 	// A fresh terminal must not look like a nested tmux client.
-	return execArgv(a, agentEnv(os.Environ(), nil))
+	return execArgv(a, agentEnv(env, nil))
 }
 func haveTTY() bool {
 	f, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
