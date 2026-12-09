@@ -428,7 +428,7 @@ func TestSSHPeerLaunchQuotingReuseAndMenu(t *testing.T) {
 	if got := strings.Split(strings.TrimSuffix(waitProof(t, sshProof), "\n"), "\n"); len(got) != 6 || !slices.Equal(got[:5], wantSSH) {
 		t.Fatalf("ssh got %q", got)
 	}
-	wantTmux := []string{"new-session", "-A", "-s", "/@ssh/claude-peer/remote only/it's ##S; $(x)/", "-c", "/remote only/it's ##S; $(x)",
+	wantTmux := []string{"-u", "new-session", "-A", "-s", "/@ssh/claude-peer/remote only/it's ##S; $(x)/", "-c", "/remote only/it's ##S; $(x)",
 		"--", "agent-only-on-peer", "--model", "opus 'quoted'", ";", "$HOME",
 		";", "set-option", "status", "off", ";", "set-option", "prefix", "None", ";", "set-option", "prefix2", "None"}
 	if got := strings.Split(strings.TrimSuffix(waitProof(t, tmuxProof), "\n"), "\n"); !slices.Equal(got, wantTmux) {

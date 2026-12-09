@@ -140,7 +140,9 @@ func (p Peer) profileID() string {
 // status line and prefix are disabled so the nested session stays transparent.
 func (p Peer) sshCommand(name, project string, command []string) []string {
 	// -s and -c are tmux formats. Escape every # so path contents stay literal.
-	start := append([]string{"tmux", "new-session", "-A", "-s", strings.ReplaceAll(name, "#", "##"),
+	// -u: a non-interactive SSH command usually has no locale, and tmux would
+	// otherwise draw every non-ASCII character as an underscore.
+	start := append([]string{"tmux", "-u", "new-session", "-A", "-s", strings.ReplaceAll(name, "#", "##"),
 		"-c", strings.ReplaceAll(project, "#", "##"), "--"}, command...)
 	parts := [][]string{start, {"set-option", "status", "off"}, {"set-option", "prefix", "None"}, {"set-option", "prefix2", "None"}}
 	quoted := make([]string, len(parts))

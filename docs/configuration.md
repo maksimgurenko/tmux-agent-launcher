@@ -206,7 +206,7 @@ search_port = 9330
 search_token_env = "BUILD_FOLDER_TOKEN"
 ```
 
-The local tmux session runs `ssh -t -- HOST`. On the peer, the profile command starts in the selected directory inside a tmux session named `/@ssh/{profile}/absolute/project/path/`. `tmux new-session -A` reattaches that session when it already exists. It survives dropped connections and closed terminals; select the same entry again to reconnect. Initiating machines that use the same profile ID and directory share one peer session. The peer session's status line and prefix keys are turned off, so the local tmux session controls the window.
+The local tmux session runs `ssh -t -- HOST`. On the peer, the profile command starts in the selected directory inside a tmux session named `/@ssh/{profile}/absolute/project/path/`. `tmux new-session -A` reattaches that session when it already exists. It survives dropped connections and closed terminals; select the same entry again to reconnect. Initiating machines that use the same profile ID and directory share one peer session. The peer session's status line and prefix keys are turned off, so the local tmux session controls the window. The peer's tmux client always writes UTF-8 (`tmux -u`), because SSH commands often run without a locale.
 
 `host` must work as an SSH destination, either directly or through an alias in `~/.ssh/config`. SSH prompts, such as a password or security-key touch, appear in the session window. The peer needs `tmux` and the agent on the `PATH` of a non-interactive SSH command. The profile's `env` applies to the local `ssh` process, not the remote agent. Use `env NAME=value ...` in `command` to set remote variables. The menu entry is **New LABEL [host]**, using the profile's label. Only `ssh` must be installed locally.
 
