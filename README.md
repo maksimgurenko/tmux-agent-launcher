@@ -94,7 +94,7 @@ This starts a login/interactive Zsh inside tmux, loads its normal startup files,
 
 Project searches reuse a persistent cache. Lists older than five minutes refresh in the background when used; run `tmux-agent-launcher refresh` to include new projects immediately. The first uncached search still scans. `max_depth = 7` bounds that work to seven levels below each root; omitted or `0` means unlimited. Use matching configuration/CLI overrides for refresh and launch.
 
-Configure a peer to open its folders in the local Rofi picker and run the local Codex TUI against its app server. The launcher can also serve folder searches for other machines. [Remote Codex setup](docs/configuration.md#remote-codex)
+Configure a peer to open its folders in the local Rofi picker and run the local Codex TUI against its app server. The launcher can also serve folder searches for other machines. Other agents, such as Claude Code, run on the peer over SSH in a persistent tmux session. [Remote Codex setup](docs/configuration.md#remote-codex), [SSH peers](docs/configuration.md#remote-agents-over-ssh)
 
 ## Desktop integration
 

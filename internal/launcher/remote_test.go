@@ -319,8 +319,139 @@ func TestDedicatedPeerProfileMenu(t *testing.T) {
 	}
 	c.Peers = append(c.Peers, Peer{Name: "build", Host: "build", Profile: "codex"})
 	for _, p := range c.Peers {
-		if got := p.menuLabel(c.Peers); got != "New Codex [build] ["+p.Profile+"]" {
+		if got := p.menuLabel(c); got != "New Codex [build] ["+p.Profile+"]" {
 			t.Fatalf("ambiguous profile label: %q", got)
 		}
+	}
+	// SSH labels include the profile label, so distinct labels need no suffix.
+	c.Profiles["opus"] = Profile{Label: "Agent opus", Command: []string{"agent"}}
+	c.Profiles["fable"] = Profile{Label: "Agent fable", Command: []string{"agent"}}
+	c.Profiles["fable-copy"] = c.Profiles["fable"]
+	c.Peers = []Peer{{Name: "build", Host: "build", Transport: "ssh", Profile: "opus"},
+		{Name: "build", Host: "build", Transport: "ssh", Profile: "fable"},
+		{Name: "build", Host: "build", Transport: "ssh", Profile: "fable-copy"}}
+	want := []string{"New Agent opus [build]", "New Agent fable [build] [fable]", "New Agent fable [build] [fable-copy]"}
+	for i, p := range c.Peers {
+		if got := p.menuLabel(c); got != want[i] {
+			t.Fatalf("SSH label: got %q, want %q", got, want[i])
+		}
+	}
+}
+
+func TestSSHPeerConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	cfg := `[[peers]]
+name="Build machine"
+host="build.example"
+search_port=9330
+search_token_env="SEARCH"
+transport="ssh"
+profile="claude"
+`
+	if err := os.WriteFile(path, []byte(cfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := loadConfig(path, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.validate(); err != nil {
+		t.Fatal(err)
+	}
+	if !c.Peers[0].ssh() || c.Peers[0].profileID() != "claude" {
+		t.Fatal(c.Peers[0])
+	}
+	orig := c.Peers[0]
+	for _, mutate := range []func(*Peer){
+		func(p *Peer) { p.Transport = "mosh" }, func(p *Peer) { p.Endpoint = "wss://build.example:9443" },
+		func(p *Peer) { p.CodexTokenEnv = "CODEX" }, func(p *Peer) { p.CodexTokenFile = "~/token" },
+		func(p *Peer) { p.Host = "-oProxyCommand=x" }, func(p *Peer) { p.SearchTokenEnv = "" },
+		func(p *Peer) { p.SSHCommand = []string{""} },
+	} {
+		p := orig
+		mutate(&p)
+		c.Peers = []Peer{p}
+		if c.validate() == nil {
+			t.Fatalf("accepted %#v", p)
+		}
+	}
+	codex := orig
+	codex.Transport = "codex"
+	c.Peers = []Peer{codex}
+	if c.validate() == nil {
+		t.Fatal("explicit codex transport accepted a peer without an endpoint")
+	}
+	codex.Endpoint, codex.CodexTokenEnv, codex.SSHCommand = "wss://build.example:9443", "CODEX", []string{"ssh"}
+	c.Peers = []Peer{codex}
+	if c.validate() == nil {
+		t.Fatal("Codex transport accepted ssh_command")
+	}
+}
+
+func TestSSHPeerLaunchQuotingReuseAndMenu(t *testing.T) {
+	tm := disposableTmux(t)
+	dir := t.TempDir()
+	local := filepath.Join(dir, "local")
+	remote := filepath.Join(dir, "remote")
+	for _, d := range []string{local, remote} {
+		if err := os.Mkdir(d, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sshProof := filepath.Join(dir, "ssh-argv")
+	tmuxProof := filepath.Join(dir, "tmux-argv")
+	t.Setenv("FIXTURE_SSH_ARGV", sshProof)
+	t.Setenv("FIXTURE_TMUX_ARGV", tmuxProof)
+	t.Setenv("FIXTURE_REMOTE_BIN", remote)
+	t.Setenv("PATH", local+":"+os.Getenv("PATH"))
+	// ssh hands its final argument to a shell, as sshd does on the peer.
+	ssh := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$FIXTURE_SSH_ARGV\"\neval \"remote=\\${$#}\"\nPATH=\"$FIXTURE_REMOTE_BIN:$PATH\" exec sh -c \"$remote\"\n"
+	fakeTmux := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$FIXTURE_TMUX_ARGV.tmp\"\nmv \"$FIXTURE_TMUX_ARGV.tmp\" \"$FIXTURE_TMUX_ARGV\"\nexec sleep 60\n"
+	for path, body := range map[string]string{filepath.Join(local, "ssh"): ssh, filepath.Join(remote, "tmux"): fakeTmux} {
+		if err := os.WriteFile(path, []byte(body), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	project := "/remote only/it's #S; $(x)"
+	peer := Peer{Name: "build", Host: "build.example", SearchPort: 9330, SearchTokenEnv: "SEARCH", Transport: "ssh", Profile: "claude-peer",
+		SSHCommand: []string{"sh", "-c", `exec "$@"`, "wrapper", "ssh", "-o", "ServerAliveInterval=30"}}
+	c := defaults()
+	// The agent exists only on the peer.
+	c.Profiles = map[string]Profile{"claude-peer": {Label: "Claude opus", HideLocalAction: true,
+		Command: []string{"agent-only-on-peer", "--model", "opus 'quoted'", ";", "$HOME"}}}
+	c.Peers = []Peer{peer}
+	first, err := tm.ensureProject(t.Context(), c, "claude-peer", project, testLauncher, &peer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantSSH := []string{"-o", "ServerAliveInterval=30", "-t", "--", "build.example"}
+	if got := strings.Split(strings.TrimSuffix(waitProof(t, sshProof), "\n"), "\n"); len(got) != 6 || !slices.Equal(got[:5], wantSSH) {
+		t.Fatalf("ssh got %q", got)
+	}
+	wantTmux := []string{"new-session", "-A", "-s", "/@ssh/claude-peer/remote only/it's ##S; $(x)/", "-c", "/remote only/it's ##S; $(x)",
+		"--", "agent-only-on-peer", "--model", "opus 'quoted'", ";", "$HOME",
+		";", "set-option", "status", "off", ";", "set-option", "prefix", "None", ";", "set-option", "prefix2", "None"}
+	if got := strings.Split(strings.TrimSuffix(waitProof(t, tmuxProof), "\n"), "\n"); !slices.Equal(got, wantTmux) {
+		t.Fatalf("peer tmux got %q, want %q", got, wantTmux)
+	}
+	if first.Host != peer.Host || first.Name != "/build.example/claude"+project+"/" {
+		t.Fatalf("local identity: %#v", first)
+	}
+	again, err := tm.ensureProject(t.Context(), c, "claude-peer", project, testLauncher, &peer)
+	if err != nil || again.ID != first.ID {
+		t.Fatalf("reuse: %v %v", again, err)
+	}
+
+	labels := filepath.Join(dir, "labels")
+	t.Setenv("CAPTURE_MENU", labels)
+	if err := os.WriteFile(filepath.Join(local, "rofi"), []byte("#!/bin/sh\ncat > \"$CAPTURE_MENU\"\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := chooseSession(t.Context(), c, tm, "", testLauncher); !errors.Is(err, errCancelled) {
+		t.Fatal(err)
+	}
+	want := "Attach [claude-peer] [build.example] " + project + "\nNew Claude opus [build.example] build\n"
+	if got, err := os.ReadFile(labels); err != nil || string(got) != want {
+		t.Fatalf("menu: %q, %v", got, err)
 	}
 }
