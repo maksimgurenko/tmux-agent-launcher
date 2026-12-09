@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -388,7 +389,7 @@ profile="claude"
 	}
 }
 
-func TestSSHPeerLaunchQuotingReuseAndMenu(t *testing.T) {
+func TestSSHPeerOpensPeerSessionDirectly(t *testing.T) {
 	tm := disposableTmux(t)
 	dir := t.TempDir()
 	local := filepath.Join(dir, "local")
@@ -398,60 +399,93 @@ func TestSSHPeerLaunchQuotingReuseAndMenu(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	project := "/remote only/it's #S; $(x)"
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == folderRoute+"suggest":
+			json.NewEncoder(w).Encode(folderResult{Rows: []string{"~/Project"}})
+		case r.URL.Path == folderRoute+"resolve" && r.URL.Query().Get("input") == "~/Project":
+			json.NewEncoder(w).Encode(folderResult{Path: project})
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	peer, _ := testPeer(t, handler)
+	peer.Endpoint, peer.CodexTokenEnv = "", ""
+	peer.Transport, peer.Profile = "ssh", "claude-peer"
+	peer.SSHCommand = []string{"sh", "-c", `exec "$@"`, "wrapper", "ssh", "-o", "ServerAliveInterval=30"}
+	c := defaults()
+	// The agent exists only on the peer; profile env reaches the local ssh.
+	c.Profiles = map[string]Profile{"claude-peer": {Label: "Claude opus", HideLocalAction: true,
+		Command: []string{"agent-only-on-peer", "--model", "opus 'quoted'", ";", "$HOME"}, Env: map[string]string{"FIXTURE_PROFILE_ENV": "set"}}}
+	c.Peers = []Peer{peer}
+	t.Setenv("PATH", local+":"+os.Getenv("PATH"))
+	picker := `#!/bin/sh
+case "$*" in
+  *'Agent session'*) cat > "$CAPTURE_MENU"; echo 0;;
+  *'__rofi-remote-path'*) ROFI_RETV=1 ./launcher __rofi-remote-path '~/Project';;
+esac
+`
+	if err := os.WriteFile(filepath.Join(local, "rofi"), []byte(picker), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CAPTURE_MENU", filepath.Join(dir, "menu"))
+	chosen, err := chooseSession(t.Context(), c, tm, "", testLauncher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if menu, _ := os.ReadFile(filepath.Join(dir, "menu")); string(menu) != fmt.Sprintf("New Claude opus [%s] Build machine\n", peer.Host) {
+		t.Fatalf("menu %q", menu)
+	}
+	if ss, err := tm.sessions(t.Context()); err != nil || len(ss) != 0 {
+		t.Fatalf("SSH peer created a local session: %v %v", ss, err)
+	}
+	if chosen.Direct == nil || chosen.Host != peer.Host || chosen.Project != project || envValue(chosen.Direct.Env, "FIXTURE_PROFILE_ENV") != "set" {
+		t.Fatalf("direct launch: %#v", chosen)
+	}
+
+	// Run the argv the terminal would run: ssh hands its last argument to the
+	// peer's shell, which starts tmux.
 	sshProof := filepath.Join(dir, "ssh-argv")
 	tmuxProof := filepath.Join(dir, "tmux-argv")
-	t.Setenv("FIXTURE_SSH_ARGV", sshProof)
-	t.Setenv("FIXTURE_TMUX_ARGV", tmuxProof)
-	t.Setenv("FIXTURE_REMOTE_BIN", remote)
-	t.Setenv("PATH", local+":"+os.Getenv("PATH"))
-	// ssh hands its final argument to a shell, as sshd does on the peer.
 	ssh := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$FIXTURE_SSH_ARGV\"\neval \"remote=\\${$#}\"\nPATH=\"$FIXTURE_REMOTE_BIN:$PATH\" exec sh -c \"$remote\"\n"
-	fakeTmux := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$FIXTURE_TMUX_ARGV.tmp\"\nmv \"$FIXTURE_TMUX_ARGV.tmp\" \"$FIXTURE_TMUX_ARGV\"\nexec sleep 60\n"
+	fakeTmux := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$FIXTURE_TMUX_ARGV\"\n"
 	for path, body := range map[string]string{filepath.Join(local, "ssh"): ssh, filepath.Join(remote, "tmux"): fakeTmux} {
 		if err := os.WriteFile(path, []byte(body), 0700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	project := "/remote only/it's #S; $(x)"
-	peer := Peer{Name: "build", Host: "build.example", SearchPort: 9330, SearchTokenEnv: "SEARCH", Transport: "ssh", Profile: "claude-peer",
-		SSHCommand: []string{"sh", "-c", `exec "$@"`, "wrapper", "ssh", "-o", "ServerAliveInterval=30"}}
-	c := defaults()
-	// The agent exists only on the peer.
-	c.Profiles = map[string]Profile{"claude-peer": {Label: "Claude opus", HideLocalAction: true,
-		Command: []string{"agent-only-on-peer", "--model", "opus 'quoted'", ";", "$HOME"}}}
-	c.Peers = []Peer{peer}
-	first, err := tm.ensureProject(t.Context(), c, "claude-peer", project, testLauncher, &peer)
-	if err != nil {
-		t.Fatal(err)
+	cmd := exec.Command(chosen.Direct.Command[0], chosen.Direct.Command[1:]...)
+	cmd.Env = append(chosen.Direct.Env, "FIXTURE_SSH_ARGV="+sshProof, "FIXTURE_TMUX_ARGV="+tmuxProof, "FIXTURE_REMOTE_BIN="+remote)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("direct command: %v: %s", err, out)
 	}
-	wantSSH := []string{"-o", "ServerAliveInterval=30", "-t", "--", "build.example"}
-	if got := strings.Split(strings.TrimSuffix(waitProof(t, sshProof), "\n"), "\n"); len(got) != 6 || !slices.Equal(got[:5], wantSSH) {
+	wantSSH := []string{"-o", "ServerAliveInterval=30", "-t", "--", peer.Host}
+	if got := readLines(t, sshProof); len(got) != 6 || !slices.Equal(got[:5], wantSSH) {
 		t.Fatalf("ssh got %q", got)
 	}
 	wantTmux := []string{"-u", "new-session", "-A", "-s", "/@ssh/claude-peer/remote only/it's ##S; $(x)/", "-c", "/remote only/it's ##S; $(x)",
 		"--", "agent-only-on-peer", "--model", "opus 'quoted'", ";", "$HOME",
-		";", "set-option", "status", "off", ";", "set-option", "prefix", "None", ";", "set-option", "prefix2", "None"}
-	if got := strings.Split(strings.TrimSuffix(waitProof(t, tmuxProof), "\n"), "\n"); !slices.Equal(got, wantTmux) {
+		";", "set-option", "@tmux_agent_profile", "claude-peer",
+		";", "set-option", "@tmux_agent_project", project,
+		";", "set-option", ownerKey, ownerValue}
+	if got := readLines(t, tmuxProof); !slices.Equal(got, wantTmux) {
 		t.Fatalf("peer tmux got %q, want %q", got, wantTmux)
 	}
-	if first.Host != peer.Host || first.Name != "/build.example/claude"+project+"/" {
-		t.Fatalf("local identity: %#v", first)
-	}
-	again, err := tm.ensureProject(t.Context(), c, "claude-peer", project, testLauncher, &peer)
-	if err != nil || again.ID != first.ID {
-		t.Fatalf("reuse: %v %v", again, err)
-	}
 
-	labels := filepath.Join(dir, "labels")
-	t.Setenv("CAPTURE_MENU", labels)
-	if err := os.WriteFile(filepath.Join(local, "rofi"), []byte("#!/bin/sh\ncat > \"$CAPTURE_MENU\"\nexit 1\n"), 0700); err != nil {
+	shell := c.Profiles["claude-peer"]
+	shell.Shell = "zsh"
+	c.Profiles["claude-peer"] = shell
+	if _, err := sshLaunch(c, "claude-peer", project, &peer); err == nil {
+		t.Fatal("SSH peer accepted a shell profile")
+	}
+}
+
+func readLines(t *testing.T, path string) []string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := chooseSession(t.Context(), c, tm, "", testLauncher); !errors.Is(err, errCancelled) {
-		t.Fatal(err)
-	}
-	want := "Attach [claude-peer] [build.example] " + project + "\nNew Claude opus [build.example] build\n"
-	if got, err := os.ReadFile(labels); err != nil || string(got) != want {
-		t.Fatalf("menu: %q, %v", got, err)
-	}
+	return strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
 }

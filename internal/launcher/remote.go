@@ -135,16 +135,20 @@ func (p Peer) profileID() string {
 	return p.Profile
 }
 
-// sshCommand runs command on the peer in a tmux session named after the local
-// session identity. -A reattaches it after a dropped connection. The peer's
-// status line and prefix are disabled so the nested session stays transparent.
-func (p Peer) sshCommand(name, project string, command []string) []string {
+// sshCommand opens an ordinary tmux session on the peer running command in
+// project. -A reattaches it after a dropped connection. The session records
+// the launcher's metadata, so the peer's own launcher and key bindings treat it
+// as that profile's session for the project.
+func (p Peer) sshCommand(name, profile, project string, command []string) []string {
 	// -s and -c are tmux formats. Escape every # so path contents stay literal.
 	// -u: a non-interactive SSH command usually has no locale, and tmux would
 	// otherwise draw every non-ASCII character as an underscore.
 	start := append([]string{"tmux", "-u", "new-session", "-A", "-s", strings.ReplaceAll(name, "#", "##"),
 		"-c", strings.ReplaceAll(project, "#", "##"), "--"}, command...)
-	parts := [][]string{start, {"set-option", "status", "off"}, {"set-option", "prefix", "None"}, {"set-option", "prefix2", "None"}}
+	parts := [][]string{start,
+		{"set-option", "@tmux_agent_profile", profile},
+		{"set-option", "@tmux_agent_project", project},
+		{"set-option", ownerKey, ownerValue}}
 	quoted := make([]string, len(parts))
 	for i, part := range parts {
 		words := make([]string, len(part))
@@ -155,6 +159,27 @@ func (p Peer) sshCommand(name, project string, command []string) []string {
 	}
 	// The peer's login shell receives one string; \; separates tmux commands.
 	return append(append([]string{}, p.sshPrefix()...), "-t", "--", p.Host, "exec "+strings.Join(quoted, " \\; "))
+}
+
+// sshLaunch prepares a terminal that attaches the peer's session directly.
+// Nothing runs in local tmux, so the peer's windows and prefix work normally.
+func sshLaunch(c Config, profile, project string, peer *Peer) (Session, error) {
+	p, ok := c.Profiles[profile]
+	if !ok {
+		return Session{}, fmt.Errorf("profile %q is not configured", profile)
+	}
+	if !p.enabled() {
+		return Session{}, fmt.Errorf("profile %q is disabled", profile)
+	}
+	if p.Shell != "" {
+		return Session{}, fmt.Errorf("profile %s: SSH peers do not support shell profiles", profile)
+	}
+	env := agentEnv(os.Environ(), p.Env)
+	command := peer.sshCommand(sshSessionName(profile, project), profile, project, p.Command)
+	if _, err := resolveExecutable(command[0], env, ""); err != nil {
+		return Session{}, fmt.Errorf("peer %s: %w", peer.Host, err)
+	}
+	return Session{Profile: profile, Project: project, Host: peer.Host, Direct: &directLaunch{Command: command, Env: env}}, nil
 }
 
 func (p Peer) baseLabel(profiles map[string]Profile) string {

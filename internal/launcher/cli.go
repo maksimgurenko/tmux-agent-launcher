@@ -240,6 +240,12 @@ func run(ctx context.Context, args []string) error {
 			return err
 		}
 	}
+	if d := chosen.Direct; d != nil {
+		if insideTerminal {
+			return execArgv(d.Command, d.Env)
+		}
+		return openTerminalEnv(c, d.Command, d.Env)
+	}
 	child, err := t.attachCommand(ctx, chosen.ID)
 	if err != nil {
 		return err
@@ -328,6 +334,9 @@ func chooseSession(ctx context.Context, c Config, t Tmux, filter, self string) (
 		path, err := chooseDirectory(ctx, self, peer)
 		if err != nil {
 			return Session{}, err
+		}
+		if peer.ssh() {
+			return sshLaunch(c, selectedProfile, path, peer)
 		}
 		return t.ensureProject(ctx, c, selectedProfile, path, self, peer)
 	}
