@@ -282,19 +282,27 @@ func chooseSession(ctx context.Context, c Config, t Tmux, filter, self string) (
 			continue
 		}
 		env := agentEnv(os.Environ(), p.Env)
-		if !projectDependentExecutable(p.executable(), env) {
-			if _, err := resolveExecutable(p.executable(), env, ""); err != nil {
-				continue
+		available := func(name string) bool {
+			if projectDependentExecutable(name, env) {
+				return true
 			}
+			_, err := resolveExecutable(name, env, "")
+			return err == nil
 		}
-		if !p.HideLocalAction {
+		local := available(p.executable())
+		if local && !p.HideLocalAction {
 			label := "New " + p.Label + " [local]"
 			localLabels[label]++
 			entries = append(entries, entry{label: label, profile: id})
 		}
 		for _, peer := range c.Peers {
-			if peer.profileID() == id {
-				entries = append(entries, entry{label: peer.menuLabel(c.Peers), profile: id, peer: &peer})
+			// SSH peers run the profile command remotely and need only ssh here.
+			ok := local
+			if peer.ssh() && p.Shell == "" {
+				ok = available(peer.sshPrefix()[0])
+			}
+			if peer.profileID() == id && ok {
+				entries = append(entries, entry{label: peer.menuLabel(c), profile: id, peer: &peer})
 			}
 		}
 	}

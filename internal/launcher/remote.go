@@ -26,15 +26,35 @@ type FolderService struct {
 }
 
 type Peer struct {
-	Name            string `toml:"name"`
-	Host            string `toml:"host"`
-	SearchPort      int    `toml:"search_port"`
-	SearchTokenEnv  string `toml:"search_token_env"`
-	SearchTokenFile string `toml:"search_token_file"`
-	Endpoint        string `toml:"codex_endpoint"`
-	CodexTokenEnv   string `toml:"codex_token_env"`
-	CodexTokenFile  string `toml:"codex_token_file"`
-	Profile         string `toml:"profile"`
+	Name            string   `toml:"name"`
+	Host            string   `toml:"host"`
+	SearchPort      int      `toml:"search_port"`
+	SearchTokenEnv  string   `toml:"search_token_env"`
+	SearchTokenFile string   `toml:"search_token_file"`
+	Endpoint        string   `toml:"codex_endpoint"`
+	CodexTokenEnv   string   `toml:"codex_token_env"`
+	CodexTokenFile  string   `toml:"codex_token_file"`
+	Profile         string   `toml:"profile"`
+	Transport       string   `toml:"transport"`
+	SSHCommand      []string `toml:"ssh_command"`
+}
+
+// Peer transports. Codex runs the local TUI against a remote app server; SSH
+// runs the profile command on the peer inside a persistent tmux session.
+const (
+	transportCodex = "codex"
+	transportSSH   = "ssh"
+)
+
+func (p Peer) ssh() bool { return p.Transport == transportSSH }
+
+// sshPrefix is the local argv that precedes the destination, such as a wrapper
+// or ssh with options. The launcher appends -t -- HOST REMOTE-COMMAND.
+func (p Peer) sshPrefix() []string {
+	if len(p.SSHCommand) == 0 {
+		return []string{"ssh"}
+	}
+	return p.SSHCommand
 }
 
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -65,20 +85,45 @@ func (c Config) validateRemote() error {
 			return fmt.Errorf("duplicate peer host %q for profile %q", p.Host, p.profileID())
 		}
 		seen[identity] = true
-		if !envName.MatchString(p.SearchTokenEnv) || !envName.MatchString(p.CodexTokenEnv) {
-			return fmt.Errorf("peer %s requires search_token_env and codex_token_env variable names", p.Host)
+		if p.Transport != "" && p.Transport != transportCodex && !p.ssh() {
+			return fmt.Errorf("peer %s: transport must be codex or ssh", p.Host)
 		}
-		u, err := url.Parse(p.Endpoint)
-		if err != nil || (u.Scheme != "ws" && u.Scheme != "wss") || !validHost(u.Hostname()) || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-			return fmt.Errorf("peer %s requires a ws:// or wss:// Codex endpoint with an explicit port", p.Host)
+		if !envName.MatchString(p.SearchTokenEnv) {
+			return fmt.Errorf("peer %s requires a search_token_env variable name", p.Host)
 		}
-		port, _ := strconv.Atoi(u.Port())
-		if !validPort(port) {
-			return fmt.Errorf("peer %s requires an explicit Codex endpoint port (1-65535)", p.Host)
+		if p.ssh() {
+			if p.Endpoint != "" || p.CodexTokenEnv != "" || p.CodexTokenFile != "" {
+				return fmt.Errorf("peer %s: SSH transport does not use codex_endpoint or Codex tokens", p.Host)
+			}
+			if strings.HasPrefix(p.Host, "-") {
+				return fmt.Errorf("peer %s: invalid SSH host", p.Host)
+			}
+			if len(p.SSHCommand) > 0 && strings.TrimSpace(p.SSHCommand[0]) == "" {
+				return fmt.Errorf("peer %s: ssh_command needs an executable", p.Host)
+			}
+		} else if len(p.SSHCommand) > 0 {
+			return fmt.Errorf("peer %s: ssh_command requires transport = \"ssh\"", p.Host)
+		} else if err := p.validateCodex(); err != nil {
+			return err
 		}
 		if p.Profile != "" && !profileID.MatchString(p.Profile) {
 			return fmt.Errorf("peer %s: invalid profile ID", p.Host)
 		}
+	}
+	return nil
+}
+
+func (p Peer) validateCodex() error {
+	if !envName.MatchString(p.CodexTokenEnv) {
+		return fmt.Errorf("peer %s requires a codex_token_env variable name", p.Host)
+	}
+	u, err := url.Parse(p.Endpoint)
+	if err != nil || (u.Scheme != "ws" && u.Scheme != "wss") || !validHost(u.Hostname()) || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("peer %s requires a ws:// or wss:// Codex endpoint with an explicit port", p.Host)
+	}
+	port, _ := strconv.Atoi(u.Port())
+	if !validPort(port) {
+		return fmt.Errorf("peer %s requires an explicit Codex endpoint port (1-65535)", p.Host)
 	}
 	return nil
 }
@@ -90,13 +135,45 @@ func (p Peer) profileID() string {
 	return p.Profile
 }
 
-func (p Peer) menuLabel(peers []Peer) string {
-	label := "New Codex [" + p.Host + "]"
+// sshCommand runs command on the peer in a tmux session named after the local
+// session identity. -A reattaches it after a dropped connection. The peer's
+// status line and prefix are disabled so the nested session stays transparent.
+func (p Peer) sshCommand(name, project string, command []string) []string {
+	// -s and -c are tmux formats. Escape every # so path contents stay literal.
+	// -u: a non-interactive SSH command usually has no locale, and tmux would
+	// otherwise draw every non-ASCII character as an underscore.
+	start := append([]string{"tmux", "-u", "new-session", "-A", "-s", strings.ReplaceAll(name, "#", "##"),
+		"-c", strings.ReplaceAll(project, "#", "##"), "--"}, command...)
+	parts := [][]string{start, {"set-option", "status", "off"}, {"set-option", "prefix", "None"}, {"set-option", "prefix2", "None"}}
+	quoted := make([]string, len(parts))
+	for i, part := range parts {
+		words := make([]string, len(part))
+		for j, word := range part {
+			words[j] = shellQuote(word)
+		}
+		quoted[i] = strings.Join(words, " ")
+	}
+	// The peer's login shell receives one string; \; separates tmux commands.
+	return append(append([]string{}, p.sshPrefix()...), "-t", "--", p.Host, "exec "+strings.Join(quoted, " \\; "))
+}
+
+func (p Peer) baseLabel(profiles map[string]Profile) string {
+	agent := "Codex"
+	if p.ssh() {
+		agent = profiles[p.profileID()].Label
+	}
+	label := "New " + agent + " [" + p.Host + "]"
 	if p.Name != p.Host {
 		label += " " + p.Name
 	}
-	for _, other := range peers {
-		if other.Host == p.Host && other.Name == p.Name && other.profileID() != p.profileID() {
+	return label
+}
+
+// menuLabel names the profile only when another peer would show the same label.
+func (p Peer) menuLabel(c Config) string {
+	label := p.baseLabel(c.Profiles)
+	for _, other := range c.Peers {
+		if other.profileID() != p.profileID() && other.baseLabel(c.Profiles) == label {
 			return label + " [" + p.profileID() + "]"
 		}
 	}

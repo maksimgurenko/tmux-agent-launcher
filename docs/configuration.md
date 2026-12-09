@@ -152,7 +152,7 @@ codex_token_env = "BUILD_CODEX_TOKEN"
 profile = "codex"
 ```
 
-`host` accepts a hostname or IP address. `profile` defaults to `codex` and can name a custom Codex profile. Set `hide_local_action = true` on a profile dedicated to peer launches to omit its standalone local menu entry. Its command runs locally with its configured arguments and environment. The launcher appends `--remote ENDPOINT --remote-auth-token-env VARIABLE -C REMOTE_DIRECTORY`. Use a Codex CLI with these options. Codex accepts bearer tokens over `wss://` or loopback `ws://`. Include an explicit port for either form.
+`host` accepts a hostname or IP address. `transport` defaults to `codex`; see [SSH peers](#remote-agents-over-ssh) for other agents. `profile` defaults to `codex` and can name a custom Codex profile. Set `hide_local_action = true` on a profile dedicated to peer launches to omit its standalone local menu entry. Its command runs locally with its configured arguments and environment. The launcher appends `--remote ENDPOINT --remote-auth-token-env VARIABLE -C REMOTE_DIRECTORY`. Use a Codex CLI with these options. Codex accepts bearer tokens over `wss://` or loopback `ws://`. Include an explicit port for either form.
 
 For a desktop launcher that does not inherit shell variables, set optional `search_token_file` and `codex_token_file` paths in the peer table. Each file supplies that token in place of the environment value. Use an absolute path or `~/` and a private, single-line token file. The TUI receives its token in the named environment variable.
 
@@ -186,3 +186,28 @@ codex app-server --listen ws://127.0.0.1:9444 \
 ```
 
 Select **New Codex [build.example]** in **Agent session**. The path picker requires Rofi locally, including when another picker handles the first menu. Tab completes a suggestion, `/` lists children and Enter validates the path on the destination. If the host fails, Enter retries the search and Escape cancels. **Attach [codex] [build.example]** reopens the local tmux session without contacting the folder service. For two-way launches, configure an inbound service and an outbound peer on each machine.
+
+## Remote agents over SSH
+
+Agents without a remote client, such as Claude Code, run on the peer itself. Set `transport = "ssh"` on the peer and omit the Codex endpoint and token fields. The folder search service is still required.
+
+```toml
+[profiles.claude-peer]
+label = "Claude"
+hide_local_action = true
+command = ["claude", "--dangerously-skip-permissions"]
+
+[[peers]]
+name = "Build machine"
+host = "build.example"
+transport = "ssh"
+profile = "claude-peer"
+search_port = 9330
+search_token_env = "BUILD_FOLDER_TOKEN"
+```
+
+The local tmux session runs `ssh -t -- HOST`. On the peer, the profile command starts in the selected directory inside a tmux session named `/@ssh/{profile}/absolute/project/path/`. `tmux new-session -A` reattaches that session when it already exists. It survives dropped connections and closed terminals; select the same entry again to reconnect. Initiating machines that use the same profile ID and directory share one peer session. The peer session's status line and prefix keys are turned off, so the local tmux session controls the window. The peer's tmux client always writes UTF-8 (`tmux -u`), because SSH commands often run without a locale.
+
+`host` must work as an SSH destination, either directly or through an alias in `~/.ssh/config`. SSH prompts, such as a password or security-key touch, appear in the session window. The peer needs `tmux` and the agent on the `PATH` of a non-interactive SSH command. The profile's `env` applies to the local `ssh` process, not the remote agent. Use `env NAME=value ...` in `command` to set remote variables. The menu entry is **New LABEL [host]**, using the profile's label. Only `ssh` must be installed locally.
+
+Optional `ssh_command` replaces the local `ssh` argv in front of `-t -- HOST REMOTE-COMMAND`. Use it for SSH options, such as `["ssh", "-o", "ServerAliveInterval=30"]`, or for a local wrapper that ends by running `ssh` with its remaining arguments. Its first element must be available locally.
