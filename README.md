@@ -9,7 +9,13 @@ tmux-agent-launcher --picker fzf --terminal foot --presentation tile
 
 Built-in profiles run **Codex `--yolo`, Claude `--dangerously-skip-permissions`, Pi `--approve`, and OpenCode `--auto`**. These defaults enable the supported unattended modes. Pi normally has no per-tool approval prompts; its flag trusts project configuration for this process. OpenCode's mode honors explicit denies. Change the command arrays to choose different policies. Authentication and native agent settings stay with each CLI. [Upstream flag references](docs/upstream.md).
 
-One live tmux session belongs to each profile and canonical project directory. Its name stays readable: `/codex/absolute/path/to/project/`. Repeated launches attach the same session in a fresh terminal. Profile edits affect future sessions; removed/disabled profiles and missing agent executables do not hide their live sessions. Existing `/codex/.../` and `/claude/.../` sessions are recognized. Direct profiles end their session when the agent exits; optional interactive-shell profiles return to their shell. Saved conversations and agent orchestration are outside this tool's scope.
+One live tmux session belongs to each profile and canonical project directory. Its name stays readable: `/codex/absolute/path/to/project/`. Repeated launches attach the same session in a fresh terminal. Profile edits affect future sessions; removed/disabled profiles and missing agent executables do not hide their live sessions. Existing `/codex/.../` and `/claude/.../` sessions are recognized. Direct profiles end their session when the agent exits; optional interactive-shell profiles return to their shell. [Optional workspace recovery](docs/recovery.md) can reopen local Codex and Claude Code conversations after a restart.
+
+## Recover after a restart
+
+[Enable the systemd user timer](docs/recovery.md#enable-autosave) to save changed workspaces every 30 seconds, even while detached. Choose **Restore previous workspace** in the picker to reopen the sessions and their exact chats. A fresh tmux server can start saving immediately while the previous workspace stays protected.
+
+Use `tmux-agent-launcher snapshots` to inspect saves and `tmux-agent-launcher restore --detached` to restore without opening terminals. Recovery supports local single-pane windows with identifiable agent processes. See [supported layouts and limitations](docs/recovery.md#what-gets-saved).
 
 ## Requirements
 

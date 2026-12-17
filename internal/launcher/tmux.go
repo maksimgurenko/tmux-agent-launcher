@@ -209,6 +209,44 @@ func (t Tmux) ensure(ctx context.Context, c Config, profile, project, self strin
 	return t.ensureProject(ctx, c, profile, project, self, nil)
 }
 
+func sessionIdentity(socket, profile, project, host string) string {
+	identity := socket + "\x00" + profile + "\x00" + project
+	if host != "" {
+		identity += "\x00" + host
+	}
+	return identity
+}
+
+// Closing the returned file releases the lock.
+func launcherLock(ctx context.Context, identity string) (*os.File, error) {
+	key := sha256.Sum256([]byte(identity))
+	lockdir := filepath.Join(xdgPath("XDG_CACHE_HOME", ".cache"), "tmux-agent-launcher", "locks")
+	if err := os.MkdirAll(lockdir, 0700); err != nil {
+		return nil, err
+	}
+	fd, err := syscall.Open(filepath.Join(lockdir, hex.EncodeToString(key[:])+".lock"), syscall.O_CREAT|syscall.O_RDWR|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0600)
+	if err != nil {
+		return nil, err
+	}
+	f := os.NewFile(uintptr(fd), "session lock")
+	for {
+		err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return f, nil
+		}
+		if err != syscall.EWOULDBLOCK && err != syscall.EAGAIN {
+			f.Close()
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			f.Close()
+			return nil, ctx.Err()
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+}
+
 func (t Tmux) ensureProject(ctx context.Context, c Config, profile, project, self string, peer *Peer) (Session, error) {
 	if err := t.checkVersion(ctx); err != nil {
 		return Session{}, err
@@ -217,40 +255,17 @@ func (t Tmux) ensureProject(ctx context.Context, c Config, profile, project, sel
 	if err != nil {
 		return Session{}, fmt.Errorf("identify tmux server: %w", err)
 	}
-	identity := socket + "\x00" + profile + "\x00" + project
 	host := ""
 	name := sessionName(profile, project)
 	if peer != nil {
 		host = peer.Host
-		identity += "\x00" + host
 		name = "/@remote/" + host + name
 	}
-	key := sha256.Sum256([]byte(identity))
-	lockdir := filepath.Join(xdgPath("XDG_CACHE_HOME", ".cache"), "tmux-agent-launcher", "locks")
-	if err := os.MkdirAll(lockdir, 0700); err != nil {
-		return Session{}, err
-	}
-	fd, err := syscall.Open(filepath.Join(lockdir, hex.EncodeToString(key[:])+".lock"), syscall.O_CREAT|syscall.O_RDWR|syscall.O_NOFOLLOW, 0600)
+	lock, err := launcherLock(ctx, sessionIdentity(socket, profile, project, host))
 	if err != nil {
 		return Session{}, err
 	}
-	f := os.NewFile(uintptr(fd), "session lock")
-	defer f.Close()
-	for {
-		err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB)
-		if err == nil {
-			break
-		}
-		if err != syscall.EWOULDBLOCK && err != syscall.EAGAIN {
-			return Session{}, err
-		}
-		select {
-		case <-ctx.Done():
-			return Session{}, ctx.Err()
-		case <-time.After(25 * time.Millisecond):
-		}
-	}
-	defer syscall.Flock(fd, syscall.LOCK_UN)
+	defer lock.Close()
 	sessions, err := t.sessions(ctx)
 	if err != nil {
 		return Session{}, err
@@ -286,18 +301,7 @@ func (t Tmux) ensureProject(ctx context.Context, c Config, profile, project, sel
 		return Session{}, fmt.Errorf("profile %s: %w", profile, err)
 	}
 	launch := launchPayload{Command: command, Env: env, Directory: dir, Shell: p.Shell}
-	if p.Shell != "" {
-		tmuxExe, err := exec.LookPath("tmux")
-		if err != nil {
-			return Session{}, err
-		}
-		tmuxExe, err = filepath.Abs(tmuxExe)
-		if err != nil {
-			return Session{}, err
-		}
-		launch.ShellTmux = []string{tmuxExe, "-S", socket}
-	}
-	payload, err := writePayload(launch)
+	payload, err := prepareLaunch(launch, socket)
 	if err != nil {
 		return Session{}, err
 	}
@@ -327,15 +331,9 @@ func (t Tmux) ensureProject(ctx context.Context, c Config, profile, project, sel
 		return Session{}, fmt.Errorf("unexpected tmux session ID")
 	}
 	s := Session{ID: id, Name: name, Profile: profile, Project: project, Host: host}
-	metadata := [][2]string{{"@tmux_agent_profile", profile}, {"@tmux_agent_project", project}}
-	if host != "" {
-		metadata = append(metadata, [2]string{"@tmux_agent_host", host})
-	}
-	for _, entry := range append(metadata, [2]string{ownerKey, ownerValue}) {
-		if _, err := t.output(ctx, "set-option", "-t", id, entry[0], entry[1]); err != nil {
-			t.output(ctx, "kill-session", "-t", id)
-			return Session{}, fmt.Errorf("record session ownership (agent may have exited): %w", err)
-		}
+	if err := t.markSession(ctx, s); err != nil {
+		t.output(ctx, "kill-session", "-t", id)
+		return Session{}, err
 	}
 	// Publish the short remote name only after the full identity is recorded.
 	// If the name is occupied, the session already has a unique qualified name.
@@ -349,4 +347,32 @@ func (t Tmux) ensureProject(ctx context.Context, c Config, profile, project, sel
 		}
 	}
 	return s, nil
+}
+
+func prepareLaunch(launch launchPayload, socket string) (string, error) {
+	if launch.Shell != "" {
+		tmuxExe, err := exec.LookPath("tmux")
+		if err != nil {
+			return "", err
+		}
+		tmuxExe, err = filepath.Abs(tmuxExe)
+		if err != nil {
+			return "", err
+		}
+		launch.ShellTmux = []string{tmuxExe, "-S", socket}
+	}
+	return writePayload(launch)
+}
+
+func (t Tmux) markSession(ctx context.Context, s Session) error {
+	metadata := [][2]string{{"@tmux_agent_profile", s.Profile}, {"@tmux_agent_project", s.Project}}
+	if s.Host != "" {
+		metadata = append(metadata, [2]string{"@tmux_agent_host", s.Host})
+	}
+	for _, entry := range append(metadata, [2]string{ownerKey, ownerValue}) {
+		if _, err := t.output(ctx, "set-option", "-t", s.ID, entry[0], entry[1]); err != nil {
+			return fmt.Errorf("record session ownership (agent may have exited): %w", err)
+		}
+	}
+	return nil
 }

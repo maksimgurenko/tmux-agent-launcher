@@ -38,6 +38,10 @@ For a remote launch, the destination canonicalizes the project directory over au
 
 Session-local ownership metadata identifies launcher sessions even after profiles are disabled or removed. Legacy `/codex/.../` and `/claude/.../` sessions are recognized without renaming. Inherited global metadata does not make ordinary sessions belong to the launcher.
 
+## Workspace recovery
+
+[Optional recovery](recovery.md) adds a timer-driven save command and an explicit restore action. `capture.go` binds the foreground process to an exact conversation. `snapshot.go` owns the per-socket log and restart protection. `restore.go` validates the selected workspace and recreates missing sessions using the launcher lock, runner and terminal adapters. [ADR 0008](adr/0008-protect-workspaces-across-server-restarts.md) explains how protection survives empty startup and repeated restarts.
+
 ## Discovery and adapters
 
 Git discovery recognizes working trees, nested repositories, submodules and linked worktrees beneath configured roots. A search root appears when it is itself a working tree. The `all` mode permits every ordinary directory. Launcher exclusions apply independently of Git ignore files. Optional `exclude_hidden` pruning skips dot-prefixed directories and their descendants below each explicit root; it defaults to false. Explicit symlink roots are resolved, directory aliases are deduplicated, and directory symlinks are not recursively followed. Git metadata is never traversed; Git mode also prunes bare repository storage so its empty metadata directories cannot be selected.

@@ -1,0 +1,9 @@
+[Unit]
+Description=Save local tmux agent conversations and windows
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/tmux-agent-launcher save
+UnsetEnvironment=TMUX TMUX_PANE
+UMask=0077
+TimeoutStartSec=25s

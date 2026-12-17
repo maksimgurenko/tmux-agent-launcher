@@ -33,6 +33,8 @@ type options struct {
 	showVersion                                                                       bool
 	maxDepth                                                                          int
 	maxDepthSet                                                                       bool
+	snapshot                                                                          uint64
+	detached                                                                          bool
 }
 
 func parseOptions(args []string) (options, error) {
@@ -49,6 +51,8 @@ func parseOptions(args []string) (options, error) {
 	f.Var(&o.roots, "root", "search root; repeat to replace configured roots")
 	f.IntVar(&o.maxDepth, "max-depth", 0, "maximum discovery depth below each root (0 means unlimited)")
 	f.BoolVar(&o.showVersion, "version", false, "show build identity")
+	f.Uint64Var(&o.snapshot, "snapshot", 0, "workspace ID for restore or discard (see snapshots)")
+	f.BoolVar(&o.detached, "detached", false, "restore without opening terminals")
 	if err := f.Parse(args); err != nil {
 		return o, err
 	}
@@ -123,7 +127,7 @@ func run(ctx context.Context, args []string) error {
 		case "__ui":
 			insideTerminal = true
 			args = args[1:]
-		case "doctor", "serve-folders":
+		case "doctor", "serve-folders", "save", "snapshots", "restore", "discard":
 			sub = args[0]
 			args = args[1:]
 		case "refresh":
@@ -140,6 +144,9 @@ func run(ctx context.Context, args []string) error {
 	o, err := parseOptions(args)
 	if err != nil {
 		return err
+	}
+	if o.snapshot != 0 && sub != "restore" && sub != "discard" || o.detached && sub != "restore" {
+		return fmt.Errorf("unexpected recovery options")
 	}
 	if o.showVersion {
 		fmt.Printf("tmux-agent-launcher %s public-base=%s source=%s local-changes=%s\n", version, publicBase, sourceDigest, sourceDirty)
@@ -191,6 +198,13 @@ func run(ctx context.Context, args []string) error {
 	self, err = filepath.EvalSymlinks(self)
 	if err != nil {
 		return err
+	}
+	switch sub {
+	case "save", "snapshots", "restore", "discard":
+		if o.profile != "" || o.directory != "" {
+			return fmt.Errorf("workspace commands operate on the whole socket")
+		}
+		return t.recovery(ctx, sub, o.snapshot, o.detached, c, self)
 	}
 	if c.Picker == "fzf" && o.directory == "" && !insideTerminal && !haveTTY() {
 		// Forward original flags with absolute paths; terminal cwd may differ.
@@ -246,6 +260,10 @@ func run(ctx context.Context, args []string) error {
 		}
 		return openTerminalEnv(c, d.Command, d.Env)
 	}
+	// Workspace recovery handles its own attachments.
+	if chosen.ID == "" {
+		return nil
+	}
 	child, err := t.attachCommand(ctx, chosen.ID)
 	if err != nil {
 		return err
@@ -257,6 +275,7 @@ func run(ctx context.Context, args []string) error {
 }
 
 type entry struct {
+	snapshot       uint64
 	label, profile string
 	session        *Session
 	peer           *Peer
@@ -277,6 +296,16 @@ func chooseSession(ctx context.Context, c Config, t Tmux, filter, self string) (
 			label += "[" + s.Host + "] "
 		}
 		entries = append(entries, entry{label: label + s.Project, session: &s})
+	}
+	if filter == "" {
+		pending, err := t.pendingRecovery(ctx)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "Workspace recovery unavailable:", err)
+		} else {
+			for _, w := range pending {
+				entries = append(entries, entry{label: "Restore previous workspace " + w.label(), snapshot: w.ID})
+			}
+		}
 	}
 	localLabels := make(map[string]int)
 	for _, id := range sortedProfiles(c) {
@@ -328,6 +357,9 @@ func chooseSession(ctx context.Context, c Config, t Tmux, filter, self string) (
 	}
 	if s := entries[i].session; s != nil {
 		return *s, nil
+	}
+	if id := entries[i].snapshot; id != 0 {
+		return Session{}, t.recovery(ctx, "restore", id, false, c, self)
 	}
 	selectedProfile := entries[i].profile
 	if peer := entries[i].peer; peer != nil {
