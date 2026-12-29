@@ -9,7 +9,13 @@ tmux-agent-launcher --picker fzf --terminal foot --presentation tile
 
 Built-in profiles run **Codex `--yolo`, Claude `--dangerously-skip-permissions`, Pi `--approve`, and OpenCode `--auto`**. These defaults enable the supported unattended modes. Pi normally has no per-tool approval prompts; its flag trusts project configuration for this process. OpenCode's mode honors explicit denies. Change the command arrays to choose different policies. Authentication and native agent settings stay with each CLI. [Upstream flag references](docs/upstream.md).
 
-One live tmux session belongs to each profile and canonical project directory. Its name stays readable: `/codex/absolute/path/to/project/`. Repeated launches attach the same session in a fresh terminal. Profile edits affect future sessions; removed/disabled profiles and missing agent executables do not hide their live sessions. Existing `/codex/.../` and `/claude/.../` sessions are recognized. Direct profiles end their session when the agent exits; optional interactive-shell profiles return to their shell. Saved conversations and agent orchestration are outside this tool's scope.
+One live tmux session belongs to each profile and canonical project directory. Its name stays readable: `/codex/absolute/path/to/project/`. Repeated launches attach the same session in a fresh terminal. Profile edits affect future sessions; removed/disabled profiles and missing agent executables do not hide their live sessions. Existing `/codex/.../` and `/claude/.../` sessions are recognized. Direct profiles end their session when the agent exits; optional interactive-shell profiles return to their shell. [Optional workspace recovery](docs/recovery.md) can reopen local Codex and Claude Code conversations after a restart.
+
+## Recover after a restart
+
+[Enable the systemd user timer](docs/recovery.md#enable-autosave) to save changed workspaces every 30 seconds, even while detached. Choose **Restore previous workspace** in the picker to reopen the sessions and their exact chats. A fresh tmux server can start saving immediately while the previous workspace stays protected.
+
+Use `tmux-agent-launcher snapshots` to inspect saves and `tmux-agent-launcher restore --detached` to restore without opening terminals. Recovery supports local single-pane windows with identifiable agent processes. See [supported layouts and limitations](docs/recovery.md#what-gets-saved).
 
 ## Requirements
 
@@ -28,7 +34,7 @@ Releases contain a compiled executable; Go is unnecessary for binary installatio
 From an extracted source checkout of the selected tag:
 
 ```sh
-bash scripts/install.sh --version v0.1.1 --repo maksimgurenko/tmux-agent-launcher
+bash scripts/install.sh --version v0.4.0 --repo maksimgurenko/tmux-agent-launcher
 export PATH="$HOME/.local/bin:$PATH"
 tmux-agent-launcher --version
 tmux-agent-launcher doctor
@@ -37,7 +43,7 @@ tmux-agent-launcher doctor
 For manual downloads, download the matching architecture archive, `checksums.txt` and this revision's `scripts/install.sh` from the chosen repository/release. Verify the archive against the published checksum, then supply that digest:
 
 ```sh
-bash scripts/install.sh --archive ./tmux-agent-launcher-v0.1.1-linux-amd64.tar.gz --checksum SHA256_FROM_CHECKSUMS
+bash scripts/install.sh --archive ./tmux-agent-launcher-v0.4.0-linux-amd64.tar.gz --checksum SHA256_FROM_CHECKSUMS
 ```
 
 Checksums detect corruption; use a repository and release you trust. The installer refuses existing unmanaged files and symlinks. `--prefix /absolute/path` changes the executable directory to `PREFIX/bin`; `--data-dir /absolute/path` changes notices and ownership state from `$XDG_DATA_HOME/tmux-agent-launcher` (default `~/.local/share/tmux-agent-launcher`). These options must be reused on update/removal.
@@ -47,7 +53,7 @@ To build from source, install Go 1.26 or later plus the installer utilities, and
 ```sh
 ./scripts/build.sh
 ./build/tmux-agent-launcher doctor
-./scripts/release.sh v0.1.1
+./scripts/release.sh v0.4.0
 # Supply the digest printed in dist/checksums.txt to scripts/install.sh --archive.
 ```
 
@@ -105,10 +111,12 @@ Merge the small [Hyprland 0.55+ Lua example](examples/hyprland.lua) into your co
 Use the original installation method, with an exact newer version and `--update`. No automatic updater is installed. Source users rebuild the selected source and explicitly install its archive. The installer keeps the previous binary/notices for one-step rollback:
 
 ```sh
-bash scripts/install.sh --version v0.2.0 --update
+bash scripts/install.sh --version v0.4.0 --update
 bash scripts/install.sh --rollback
 bash scripts/install.sh --uninstall
 ```
+
+If you enabled autosave, [disable the user timer](docs/recovery.md#troubleshooting-and-removal) before uninstalling or rolling back to a version without recovery.
 
 Reuse any custom prefix/data directory. Repeat installation of identical content is a no-op. Changed owned files block updates; uninstall preserves changed files and backups. Configuration is never removed. Hidden ownership records are stored in the data directory. The launcher also creates hashed lock files beneath `$XDG_CACHE_HOME/tmux-agent-launcher/locks` (default `~/.cache`). Short-lived 0700 temporary directories with 0600 launch snapshots carry the invoking environment to tmux, then are removed by the child; they keep values out of tmux's command arguments. An interrupted child startup can leave such a directory; inspect and remove it locally. Close sessions separately when desired; uninstall does not terminate running agents.
 
