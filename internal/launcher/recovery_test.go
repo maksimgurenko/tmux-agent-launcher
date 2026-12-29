@@ -15,6 +15,7 @@ const (
 	chatA = "00000000-0000-4000-8000-000000000001"
 	chatB = "00000000-0000-4000-8000-000000000002"
 	chatC = "00000000-0000-4000-8000-000000000003"
+	chatD = "00000000-0000-4000-8000-000000000004"
 )
 
 func exampleWorkspace(name string) []savedSession {
@@ -114,6 +115,56 @@ func openFixture(t *testing.T, path string) (*os.File, error) {
 	return os.Open(path)
 }
 
+func rolloutHeader(id, source, parent string) []byte {
+	return []byte(fmt.Sprintf(`{"type":"session_meta","payload":{"id":%q,"thread_source":%q,"parent_thread_id":%q}}`+"\n", id, source, parent))
+}
+
+func TestRecoveryCodexSubagents(t *testing.T) {
+	user := rolloutHeader(chatB, "user", "")
+	child := rolloutHeader(chatA, "subagent", chatB)
+	for _, tc := range []struct {
+		name    string
+		a, b, c []byte
+		want    string
+	}{
+		{"siblings", child, user, rolloutHeader(chatC, "subagent", chatB), chatB},
+		{"nested", child, user, rolloutHeader(chatC, "subagent", chatA), chatB},
+		{"two users", rolloutHeader(chatA, "user", ""), user, nil, ""},
+		{"orphan", rolloutHeader(chatA, "subagent", chatC), user, nil, ""},
+		{"cycle", rolloutHeader(chatA, "subagent", chatC), user, rolloutHeader(chatC, "subagent", chatA), ""},
+		{"wrong id", rolloutHeader(chatC, "subagent", chatB), user, nil, ""},
+		{"unknown source", rolloutHeader(chatA, "other", chatB), user, nil, ""},
+		{"invalid metadata", []byte("bad\n"), user, nil, ""},
+		{"no user", child, rolloutHeader(chatB, "subagent", chatA), nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			t.Setenv("CODEX_HOME", root)
+			for id, header := range map[string][]byte{chatA: tc.a, chatB: tc.b, chatC: tc.c} {
+				if header == nil {
+					continue
+				}
+				for path, data := range map[string][]byte{
+					"thread-writer-locks/" + id + ".lock":    nil,
+					"sessions/rollout-date-" + id + ".jsonl": header,
+				} {
+					name := filepath.Join(root, path)
+					writeFixture(t, name, data)
+					f, err := os.Open(name)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer f.Close()
+				}
+			}
+			got, err := codexConversation(fmt.Sprint(os.Getpid()))
+			if got != tc.want || (err == nil) != (tc.want != "") {
+				t.Fatalf("got %q, %v, want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestRecoveryAcrossServers(t *testing.T) {
 	tm := disposableTmux(t)
 	ctx := context.Background()
@@ -158,12 +209,18 @@ func TestRecoveryAcrossServers(t *testing.T) {
 		return string(out)
 	}
 	script := `exec "$HOME/codex" 90 3<"$HOME/thread-writer-locks/$1.lock" 4<"$HOME/sessions/rollout-date-$1.jsonl"`
-	for _, id := range []string{chatA, chatB} {
+	// The first Codex process owns a user thread and a subagent simultaneously.
+	for id, header := range map[string][]byte{
+		chatA: rolloutHeader(chatA, "user", ""),
+		chatB: nil,
+		chatD: rolloutHeader(chatD, "subagent", chatA),
+	} {
 		writeFixture(t, filepath.Join(root, "thread-writer-locks", id+".lock"), nil)
-		writeFixture(t, filepath.Join(root, "sessions", "rollout-date-"+id+".jsonl"), nil)
+		writeFixture(t, filepath.Join(root, "sessions", "rollout-date-"+id+".jsonl"), header)
 	}
+	withChild := script + ` 5<"$HOME/thread-writer-locks/$2.lock" 6<"$HOME/sessions/rollout-date-$2.jsonl"`
 	c := defaults()
-	c.Profiles["custom"] = Profile{Command: []string{"/bin/sh", "-c", script, "fixture", chatA}}
+	c.Profiles["custom"] = Profile{Command: []string{"/bin/sh", "-c", withChild, "fixture", chatA, chatD}}
 	s, err := tm.ensure(ctx, c, "custom", dir, testLauncher)
 	if err != nil {
 		t.Fatal(err)

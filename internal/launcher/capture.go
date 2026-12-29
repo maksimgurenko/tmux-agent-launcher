@@ -1,6 +1,7 @@
 package launcher
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 var conversationID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
@@ -69,7 +71,8 @@ func codexConversation(pid string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var lock, rollout string
+	locks := make(map[string]bool)
+	rollouts := make(map[string]string)
 	for _, e := range entries {
 		path, err := os.Readlink(filepath.Join(dir, e.Name()))
 		if os.IsNotExist(err) {
@@ -82,26 +85,96 @@ func codexConversation(pid string) (string, error) {
 		switch {
 		case filepath.Dir(path) == filepath.Join(root, "thread-writer-locks") && strings.HasSuffix(name, ".lock"):
 			id := strings.TrimSuffix(name, ".lock")
-			if lock != "" && lock != id {
-				return "", fmt.Errorf("multiple Codex writers")
-			}
-			lock = id
+			locks[id] = true
 		case strings.HasPrefix(path, filepath.Join(root, "sessions")+"/") && strings.HasPrefix(name, "rollout-") && strings.HasSuffix(name, ".jsonl"):
 			stem := strings.TrimSuffix(name, ".jsonl")
 			if len(stem) < 36 {
 				return "", fmt.Errorf("unknown Codex rollout format")
 			}
 			id := stem[len(stem)-36:]
-			if rollout != "" && rollout != id {
-				return "", fmt.Errorf("multiple Codex rollouts")
+			if previous, ok := rollouts[id]; ok && previous != path {
+				return "", fmt.Errorf("conflicting Codex rollout paths")
 			}
-			rollout = id
+			rollouts[id] = path
 		}
 	}
-	if !conversationID.MatchString(lock) || lock != rollout {
+	if len(locks) == 0 || len(locks) != len(rollouts) {
 		return "", fmt.Errorf("no verified Codex conversation")
 	}
-	return lock, nil
+	for id := range locks {
+		if !conversationID.MatchString(id) || rollouts[id] == "" {
+			return "", fmt.Errorf("unmatched Codex writer")
+		}
+		if len(locks) == 1 {
+			return id, nil
+		}
+	}
+	return codexUserThread(rollouts)
+}
+
+// A Codex process can hold writer locks for a whole tree of subagents.
+// Only resume the unique user thread if every other thread leads back to it.
+func codexUserThread(rollouts map[string]string) (string, error) {
+	var user string
+	parents := make(map[string]string)
+	for id, path := range rollouts {
+		parent, err := codexParent(path, id)
+		if err != nil {
+			return "", err
+		}
+		if parent != "" {
+			parents[id] = parent
+		} else if user != "" {
+			return "", fmt.Errorf("multiple Codex user threads")
+		} else {
+			user = id
+		}
+	}
+	if user == "" {
+		return "", fmt.Errorf("no Codex user thread")
+	}
+	for id := range parents {
+		for steps := 0; id != user; steps++ {
+			if steps >= len(parents) || parents[id] == "" {
+				return "", fmt.Errorf("unverified Codex subagent ancestry")
+			}
+			id = parents[id]
+		}
+	}
+	return user, nil
+}
+
+// Read only the bounded session header. Never include transcript data in errors.
+func codexParent(path, id string) (string, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+		return "", fmt.Errorf("invalid Codex rollout file")
+	}
+	var header struct {
+		Type    string `json:"type"`
+		Payload struct {
+			ID     string `json:"id"`
+			Source string `json:"thread_source"`
+			Parent string `json:"parent_thread_id"`
+		} `json:"payload"`
+	}
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(nil, 1<<20)
+	if !scanner.Scan() || json.Unmarshal(scanner.Bytes(), &header) != nil || header.Type != "session_meta" || header.Payload.ID != id {
+		return "", fmt.Errorf("invalid Codex session metadata")
+	}
+	meta := header.Payload
+	if meta.Source == "user" && meta.Parent == "" {
+		return "", nil
+	}
+	if meta.Source == "subagent" && conversationID.MatchString(meta.Parent) {
+		return meta.Parent, nil
+	}
+	return "", fmt.Errorf("unverified Codex thread source")
 }
 
 func claudeConversation(pid, start, cwd string) (string, error) {
